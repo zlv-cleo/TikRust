@@ -62,7 +62,7 @@ Necesitas:
 - El runtime de WebView2 (ya viene con Windows 10/11).
 
 ```powershell
-git clone https://github.com/TU_USUARIO/TikRust.git
+git clone https://github.com/zlv-cleo/TikRust.git
 cd TikRust
 cargo build --release
 .\target\release\tikrust.exe
