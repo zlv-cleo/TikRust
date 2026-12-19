@@ -8,6 +8,7 @@ use std::{
     env, fs,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     process::Command,
 };
 use windows::{
@@ -27,7 +28,7 @@ use windows::{
         UI::{
             Shell::{FOLDERID_Desktop, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink},
             WindowsAndMessaging::{
-                IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO,
+                IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
                 MESSAGEBOX_STYLE, MessageBoxW,
             },
         },
@@ -57,14 +58,28 @@ fn wide_path(p: &Path) -> Vec<u16> {
     wide(&p.to_string_lossy())
 }
 
+/// Modo silencioso (`/S`): sin diálogos, cada pregunta toma su respuesta por defecto.
+static SILENT: AtomicBool = AtomicBool::new(false);
+
+fn silent() -> bool {
+    SILENT.load(Ordering::Relaxed)
+}
+
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> bool {
+    if silent() {
+        eprintln!("{text}");
+        return false;
+    }
     let text = wide(text);
     let title = wide(&format!("{APP} {VERSION}"));
     // SAFETY: cadenas UTF-16 terminadas en 0 que viven durante la llamada.
     unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), style) == IDYES }
 }
 
-fn ask(text: &str) -> bool {
+fn ask(text: &str, silent_answer: bool) -> bool {
+    if silent() {
+        return silent_answer;
+    }
     message(text, MB_YESNO | MB_ICONQUESTION)
 }
 
@@ -253,7 +268,7 @@ fn close_app_if_running() -> bool {
     if !app_running() {
         return true;
     }
-    if !ask(&format!("{APP} está abierta. ¿Cerrarla para continuar?")) {
+    if !ask(&format!("{APP} está abierta. ¿Cerrarla para continuar?"), true) {
         return false;
     }
     let _ = Command::new("taskkill")
@@ -273,7 +288,7 @@ fn install() -> Result<(), String> {
         if ask(&format!(
             "{APP} necesita Microsoft Edge WebView2 Runtime y no está instalado.\n\n\
              ¿Abrir la página de descarga de Microsoft? Después vuelve a abrir este instalador."
-        )) {
+        ), false) {
             let _ = Command::new("explorer").arg(WEBVIEW2_URL).spawn();
         }
         return Ok(());
@@ -285,7 +300,7 @@ fn install() -> Result<(), String> {
     } else {
         format!("Se instalará {APP} {VERSION} en:\n{}\n\nNo necesita permisos de administrador. ¿Continuar?", dir.display())
     };
-    if !ask(&question) || !close_app_if_running() {
+    if !ask(&question, true) || !close_app_if_running() {
         return Ok(());
     }
 
@@ -299,12 +314,12 @@ fn install() -> Result<(), String> {
 
     create_shortcut(&start_menu_link(), &exe).map_err(|e| format!("Acceso directo del menú Inicio: {e}"))?;
     let desktop = desktop_link();
-    if desktop.exists() || (!update && ask("¿Crear un acceso directo en el escritorio?")) {
+    if desktop.exists() || (!update && ask("¿Crear un acceso directo en el escritorio?", false)) {
         create_shortcut(&desktop, &exe).map_err(|e| format!("Acceso directo del escritorio: {e}"))?;
     }
     register_uninstaller(&dir).map_err(|e| format!("Registro del desinstalador: {e}"))?;
 
-    if ask(&format!("{APP} {VERSION} se instaló correctamente.\n\n¿Abrirla ahora?")) {
+    if ask(&format!("{APP} {VERSION} se instaló correctamente.\n\n¿Abrirla ahora?"), false) {
         let _ = Command::new(&exe).current_dir(&dir).spawn();
     }
     Ok(())
@@ -314,7 +329,7 @@ fn install() -> Result<(), String> {
 
 fn uninstall() -> Result<(), String> {
     let dir = install_dir();
-    if !ask(&format!("¿Desinstalar {APP}?")) || !close_app_if_running() {
+    if !ask(&format!("¿Desinstalar {APP}?"), true) || !close_app_if_running() {
         return Ok(());
     }
 
@@ -325,7 +340,7 @@ fn uninstall() -> Result<(), String> {
 
     let data = data_dir();
     if data.exists()
-        && ask("¿Borrar también tus datos de TikRust?\n(sesión de TikTok iniciada, caché y tamaño de la ventana)")
+        && ask("¿Borrar también tus datos de TikRust?\n(sesión de TikTok iniciada, caché y tamaño de la ventana)", false)
     {
         let _ = fs::remove_dir_all(&data);
     }
@@ -350,13 +365,18 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let result = if env::args().any(|a| a == "--uninstall") {
+    let args: Vec<String> = env::args().skip(1).collect();
+    SILENT.store(
+        args.iter().any(|a| a.eq_ignore_ascii_case("/S") || a == "--silent"),
+        Ordering::Relaxed,
+    );
+    let result = if args.iter().any(|a| a == "--uninstall") {
         uninstall()
     } else {
         install()
     };
     if let Err(e) = result {
-        error(&format!("Algo salió mal:\n\n{e}"));
-        message("Puedes volver a intentarlo cerrando TikRust antes.", MB_OK | MB_ICONWARNING);
+        error(&format!("Algo salió mal:\n\n{e}\n\nCierra TikRust y vuelve a intentarlo."));
+        std::process::exit(1);
     }
 }

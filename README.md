@@ -80,6 +80,10 @@ cd setup
 cargo build --release            # genera setup\target\release\TikRust-Setup.exe
 ```
 
+Se instala en `%LOCALAPPDATA%\Programs\TikRust`. Para instalar sin diálogos usa `TikRust-Setup.exe /S`,
+y para desinstalar sin diálogos `uninstall.exe --uninstall /S`. Al desinstalar en modo silencioso se
+conservan tu sesión y tus datos.
+
 ## Cómo funciona
 
 ```
